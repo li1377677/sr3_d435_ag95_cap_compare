@@ -55,7 +55,7 @@ GRIPPER_GRASP_OFFSET_TOOL_M = (0.0, 0.0, 0.1950)
 TARGET_CENTER_DEPTH_OFFSET_M = 0.0
 # 世界竖直方向抓取补偿，单位 mm：正值向下抓深，负值向上抓浅。
 # 例如 -5.0 = 抬高 5 mm；+5.0 = 降低 5 mm。只调整抓取，不调整示教放置点。
-GRASP_VERTICAL_COMPENSATION_MM = -15.0
+GRASP_VERTICAL_COMPENSATION_MM = -17.0
 # 夹爪方向补偿，单位 mm。X 沿夹爪开口方向，Y 为水平面内垂直于开口的方向；正负值沿轴正反移动。
 GRASP_HORIZONTAL_X_COMPENSATION_MM = -10.0
 GRASP_HORIZONTAL_Y_COMPENSATION_MM = 10.0
@@ -156,8 +156,8 @@ ASSEMBLY_RELEASE_CLEARANCE_M = 0.030
 # 中件装到下件：从视觉 place 点继续向下的最大搜索/无接触判定深度。
 # 最近一次装配到行程终点时夹持中心仍高于支撑面约20 mm；先增加20 mm搜索行程。
 ASSEMBLY_NO_CONTACT_INSERT_DISTANCE_MM = 30.0
-# 实测世界系 Z 反力相对基线超过此值后，停止下压并开始 J6 对槽。
-ASSEMBLY_CONTACT_FORCE_N = 30.0
+# 首次接触检测阈值。检测到轻微反力后先停位置轨迹，再单独建立下压力。
+ASSEMBLY_CONTACT_FORCE_N = 8.0
 # 中下装配和 force_cycle.py 测试共用的世界系 -Z 向下期望力。
 ASSEMBLY_DOWNWARD_FORCE_N = 30.0
 # 中下装配力控使用的笛卡尔 Wrench 限幅。
@@ -173,7 +173,7 @@ ASSEMBLY_FORCE_BASELINE_INTERVAL_S = 0.05
 ASSEMBLY_FORCE_BASELINE_WARN_RANGE_N = 1.0
 ASSEMBLY_INSERT_SPEED_MM_S = 10.0
 # 接触后只增量改变 J6；力差突降达到阈值或进入持续低力区后停止。
-ASSEMBLY_J6_SPEED_PERCENT = 5.0
+ASSEMBLY_J6_SPEED_PERCENT = 15.0
 # J6 搜索角度（度）：-1 表示转到控制器 J6 软限位前的余量位置；正数表示指定角度。
 ASSEMBLY_J6_ROTATION_DEG = -1
 # J6 转到控制器软限位时预留的角度，避免目标点压在线上被控制器拒绝。
@@ -183,7 +183,7 @@ ASSEMBLY_ROTATION_DIRECTION = 1
 # 1.0 表示位置寄存器增加 10/1000。
 ASSEMBLY_PRE_ROTATION_GRIPPER_OPEN_PERCENT = 1.0
 # 装配放置同心微调，单位 mm；坐标方向与夹爪开口 X / 水平垂直方向 Y 一致。
-ASSEMBLY_HORIZONTAL_X_OFFSET_MM = -5.0
+ASSEMBLY_HORIZONTAL_X_OFFSET_MM = 0.0
 ASSEMBLY_HORIZONTAL_Y_OFFSET_MM = 0.0
 # RGB-D 精定位结果上的人工微调，单位 mm，独立于上面的固定装配偏移。
 # X 沿夹爪开口方向，Y 沿水平面内垂直于开口的方向；正负值沿对应轴移动。

@@ -479,7 +479,7 @@ def force_guided_middle_insert(
             f"下压轨迹启动前世界系 Fz 基线={baseline:+.2f} N，"
             f"采样范围=[{min(baseline_samples):+.2f}, {max(baseline_samples):+.2f}] N，"
             f"极差={baseline_range:.2f} N，"
-            f"新增接触反力阈值={config.ASSEMBLY_CONTACT_FORCE_N:.1f} N。",
+            f"首次接触检测阈值={config.ASSEMBLY_CONTACT_FORCE_N:.1f} N。",
             flush=True,
         )
         if baseline_range > config.ASSEMBLY_FORCE_BASELINE_WARN_RANGE_N:
@@ -495,18 +495,23 @@ def force_guided_middle_insert(
             signed_delta = _read_world_force_z(robot, fc) - baseline
             return signed_delta, abs(signed_delta)
 
+        # Set the force target before starting the NRT MoveL. The controller
+        # rejects changing the desired force after the MoveL has stopped
+        # (error -19), so keep the same force-control session and target through
+        # descent and the existing J6 search.
+        plan["insert_desired_downward_force_n"] = downward_force_n
         if downward_force_n > 0:
             ec = {}
             fc.setCartesianDesiredForce(
                 [0.0, 0.0, -downward_force_n, 0.0, 0.0, 0.0], ec,
             )
             _check(ec, "下压前设置世界系 -Z 向下期望力")
-            plan["insert_desired_downward_force_n"] = downward_force_n
-            print(
-                f"下压前已设置世界系 -Z 向下期望力={downward_force_n:.1f} N；"
-                "接触后保持当前力控会话，不停止/重启力控。",
-                flush=True,
-            )
+        print(
+            f"下压 MoveL 启动前已设置世界系 -Z 期望力={downward_force_n:.1f} N；"
+            f"首次接触检测阈值="
+            f"{config.ASSEMBLY_CONTACT_FORCE_N:.1f} N。",
+            flush=True,
+        )
 
         previous_motion_callback = robot.motion_callback
         robot.motion_callback = monitor_down
@@ -524,6 +529,8 @@ def force_guided_middle_insert(
             robot.motion_callback = previous_motion_callback
         if down_monitor["error"] is not None:
             raise down_monitor["error"]
+        # Save the contact result for the following state transition.
+        contact = bool(down_monitor["contact"])
         actual_pose = robot.get_pose_rpy()
         # Capture the force after MoveL has stopped. This is diagnostic only and
         # must never gate the existing J6 search path.
@@ -551,7 +558,6 @@ def force_guided_middle_insert(
         place_world = world_from_base @ np.r_[placement_pose[:3], 1.0]
         actual_world = world_from_base @ np.r_[actual_pose[:3], 1.0]
         distance = float(place_world[2] - actual_world[2])
-        contact = bool(down_monitor["contact"])
         plan["insert_force_diagnostics"] = {
             "desired_downward_force_n": downward_force_n,
             "contact_threshold_n": float(config.ASSEMBLY_CONTACT_FORCE_N),
@@ -636,7 +642,7 @@ def force_guided_middle_insert(
             else "旋转期间不额外施加期望力，只连续 J6 找槽，"
         )
         print(
-            f"新增反力超过 {config.ASSEMBLY_CONTACT_FORCE_N:.1f} N；"
+            f"首次接触阈值 {config.ASSEMBLY_CONTACT_FORCE_N:.1f} N 已达到；"
             f"{rotation_force_text}"
             f"目标={rotation_target_label}，"
             f"速度={config.ASSEMBLY_J6_SPEED_PERCENT:.1f}%；"
