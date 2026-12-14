@@ -1,0 +1,76 @@
+{
+  "serial": "135122077328",
+  "usb": "3.2",
+  "profiles": {
+    "color": {
+      "width": 848,
+      "height": 480,
+      "fps": 60,
+      "format": "format.bgr8"
+    },
+    "depth": {
+      "width": 848,
+      "height": 480,
+      "fps": 60,
+      "format": "format.z16"
+    }
+  },
+  "received_frames": 120,
+  "failed_reads": 0,
+  "host_processing_fps": 59.553349875947724,
+  "received_fps_by_timestamps": 59.5241744297275,
+  "sensor_fps_by_frame_numbers": 59.5241744297275,
+  "color_intrinsics": {
+    "width": 848,
+    "height": 480,
+    "fx": 605.3377075195312,
+    "fy": 603.9618530273438,
+    "ppx": 419.0194396972656,
+    "ppy": 248.13082885742188,
+    "model": "distortion.inverse_brown_conrady",
+    "coeffs": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  "raw_depth_intrinsics": {
+    "width": 848,
+    "height": 480,
+    "fx": 422.4584655761719,
+    "fy": 422.4584655761719,
+    "ppx": 416.23199462890625,
+    "ppy": 237.08892822265625,
+    "model": "distortion.brown_conrady",
+    "coeffs": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  "aligned_depth_intrinsics": {
+    "width": 848,
+    "height": 480,
+    "fx": 605.3377075195312,
+    "fy": 603.9618530273438,
+    "ppx": 419.0194396972656,
+    "ppy": 248.13082885742188,
+    "model": "distortion.inverse_brown_conrady",
+    "coeffs": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  "model_original_shape": [
+    480,
+    848
+  ],
+  "model_detection_count": 1
+}

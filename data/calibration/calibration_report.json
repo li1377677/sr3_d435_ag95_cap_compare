@@ -1,0 +1,73 @@
+{
+  "session_dir": "E:\\temp\\work\\sbrobot\\code\\sr3_d435_ag95_cap_compare\\data\\calibration\\20261207_142713",
+  "method": "Horaud",
+  "camera_rms_px": 0.4387581649879676,
+  "position_rms_m": 0.008211553101184137,
+  "rotation_rms_deg": 1.0900086267869529,
+  "pose_rotation_mode": "SR3 SDK xyz（rx, ry, rz）",
+  "intrinsics_source": "RealSense 采样内参",
+  "chessboard_square_m": 0.025,
+  "cam2flange": [
+    [
+      0.9971324366507142,
+      -0.06840974792220159,
+      -0.0323575364981699,
+      -0.03032814319113232
+    ],
+    [
+      0.07403175386851779,
+      0.9704525809677632,
+      0.22965427823613088,
+      -0.08981130620044495
+    ],
+    [
+      0.01569086352501873,
+      -0.23139121522267836,
+      0.972734240334744,
+      0.0765136918134223
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "candidates": [
+    {
+      "method": "Tsai",
+      "position_rms_m": 0.008448196225530932,
+      "rotation_rms_deg": 1.1901316109203397,
+      "translation_norm_m": 0.11903022706982323,
+      "accepted": true
+    },
+    {
+      "method": "Park",
+      "position_rms_m": 0.008259482893422019,
+      "rotation_rms_deg": 1.0925667225926143,
+      "translation_norm_m": 0.12192473883683211,
+      "accepted": true
+    },
+    {
+      "method": "Horaud",
+      "position_rms_m": 0.008211553101184137,
+      "rotation_rms_deg": 1.0900086267869529,
+      "translation_norm_m": 0.12182040890495842,
+      "accepted": true
+    },
+    {
+      "method": "Andreff",
+      "position_rms_m": 0.015577391538173977,
+      "rotation_rms_deg": 1.0902327392560627,
+      "translation_norm_m": 0.13053913801187292,
+      "accepted": false
+    },
+    {
+      "method": "Daniilidis",
+      "position_rms_m": 0.00847247556801658,
+      "rotation_rms_deg": 1.0921083448076725,
+      "translation_norm_m": 0.1226153905124254,
+      "accepted": true
+    }
+  ]
+}

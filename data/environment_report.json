@@ -1,0 +1,55 @@
+{
+  "python": "3.12.13 (main, Apr 14 2026, 14:31:26) [MSC v.1944 64 bit (AMD64)]",
+  "executable": "E:\\temp\\work\\sbrobot\\code\\.venv\\Scripts\\python.exe",
+  "modules": {
+    "numpy": {
+      "file": "E:\\temp\\work\\sbrobot\\code\\.venv\\Lib\\site-packages\\numpy\\__init__.py",
+      "version": "2.5.4"
+    },
+    "scipy": {
+      "file": "E:\\temp\\work\\sbrobot\\code\\.venv\\Lib\\site-packages\\scipy\\__init__.py",
+      "version": "1.18.1"
+    },
+    "cv2": {
+      "file": "E:\\temp\\work\\sbrobot\\code\\.venv\\Lib\\site-packages\\cv2\\__init__.py",
+      "version": "5.1.0"
+    },
+    "pyrealsense2": {
+      "file": "E:\\temp\\work\\sbrobot\\code\\.venv\\Lib\\site-packages\\pyrealsense2\\__init__.py",
+      "version": "2.59.2"
+    },
+    "PIL": {
+      "file": "E:\\temp\\work\\sbrobot\\code\\.venv\\Lib\\site-packages\\PIL\\__init__.py",
+      "version": "13.0.0"
+    },
+    "torch": {
+      "file": "E:\\temp\\work\\sbrobot\\code\\.venv\\Lib\\site-packages\\torch\\__init__.py",
+      "version": "2.7.1+cu126"
+    },
+    "ultralytics": {
+      "file": "E:\\temp\\work\\sbrobot\\code\\.venv\\Lib\\site-packages\\ultralytics\\__init__.py",
+      "version": "8.4.218"
+    },
+    "onnxruntime": {
+      "file": "E:\\temp\\work\\sbrobot\\code\\.venv\\Lib\\site-packages\\onnxruntime\\__init__.py",
+      "version": "1.20.2"
+    },
+    "serial": {
+      "file": "E:\\temp\\work\\sbrobot\\code\\.venv\\Lib\\site-packages\\serial\\__init__.py",
+      "version": "3.5"
+    }
+  },
+  "sdk": "E:\\temp\\work\\sbrobot\\code\\repo\\xcoresdk_python-v0.7.0\\Release\\windows\\xCoreSDK_python.cp312-win_amd64.pyd",
+  "calibration": "OK",
+  "onnx_session_providers": [
+    "CUDAExecutionProvider",
+    "CPUExecutionProvider"
+  ],
+  "model_names": {
+    "0": "外盖",
+    "1": "下",
+    "2": "中",
+    "3": "上"
+  },
+  "model_inference": "OK: blank image (not detection accuracy)"
+}

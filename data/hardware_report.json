@@ -1,0 +1,72 @@
+{
+  "python": "3.12.13 (main, Apr 14 2026, 14:31:26) [MSC v.1944 64 bit (AMD64)]",
+  "executable": "E:\\temp\\work\\sbrobot\\code\\sr3_d435_ag95_cap_compare\\.venv\\Scripts\\python.exe",
+  "modules": {
+    "numpy": {
+      "file": "E:\\temp\\work\\sbrobot\\code\\sr3_d435_ag95_cap_compare\\.venv\\Lib\\site-packages\\numpy\\__init__.py",
+      "version": "2.5.5"
+    },
+    "scipy": {
+      "file": "E:\\temp\\work\\sbrobot\\code\\sr3_d435_ag95_cap_compare\\.venv\\Lib\\site-packages\\scipy\\__init__.py",
+      "version": "1.18.1"
+    },
+    "cv2": {
+      "file": "E:\\temp\\work\\sbrobot\\code\\sr3_d435_ag95_cap_compare\\.venv\\Lib\\site-packages\\cv2\\__init__.py",
+      "version": "5.1.0"
+    },
+    "pyrealsense2": {
+      "file": "E:\\temp\\work\\sbrobot\\code\\sr3_d435_ag95_cap_compare\\.venv\\Lib\\site-packages\\pyrealsense2\\__init__.py",
+      "version": "2.59.2"
+    },
+    "PIL": {
+      "file": "E:\\temp\\work\\sbrobot\\code\\sr3_d435_ag95_cap_compare\\.venv\\Lib\\site-packages\\PIL\\__init__.py",
+      "version": "13.0.0"
+    },
+    "torch": {
+      "file": "E:\\temp\\work\\sbrobot\\code\\sr3_d435_ag95_cap_compare\\.venv\\Lib\\site-packages\\torch\\__init__.py",
+      "version": "2.15.0+cpu"
+    },
+    "ultralytics": {
+      "file": "E:\\temp\\work\\sbrobot\\code\\sr3_d435_ag95_cap_compare\\.venv\\Lib\\site-packages\\ultralytics\\__init__.py",
+      "version": "8.4.216"
+    },
+    "onnxruntime": {
+      "file": "E:\\temp\\work\\sbrobot\\code\\sr3_d435_ag95_cap_compare\\.venv\\Lib\\site-packages\\onnxruntime\\__init__.py",
+      "version": "1.32.0"
+    },
+    "serial": {
+      "file": "E:\\temp\\work\\sbrobot\\code\\sr3_d435_ag95_cap_compare\\.venv\\Lib\\site-packages\\serial\\__init__.py",
+      "version": "3.5"
+    }
+  },
+  "sdk": "E:\\temp\\work\\sbrobot\\code\\sr3_d435_ag95_cap_compare\\vendor\\xcore\\xCoreSDK_python.cp312-win_amd64.pyd",
+  "calibration": {
+    "requires_calibration": true,
+    "reason": "手眼标定使用的棋盘格尺寸与当前配置不一致：标定=20.0 mm，当前=25.0 mm；请重新标定。"
+  },
+  "model_names": {
+    "0": "外盖"
+  },
+  "model_inference": "OK: blank image (not detection accuracy)",
+  "cameras": [
+    "944622072631",
+    "135122077328",
+    "049222071065"
+  ],
+  "network": {
+    "1337": false,
+    "6001": false,
+    "7000": false
+  },
+  "camera_stream": {
+    "color_shape": [
+      480,
+      640,
+      3
+    ],
+    "depth_size": [
+      640,
+      480
+    ]
+  }
+}

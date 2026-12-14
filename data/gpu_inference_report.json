@@ -1,0 +1,37 @@
+{
+  "gpu": "NVIDIA GeForce GTX 1060",
+  "torch": "2.7.1+cu126",
+  "onnxruntime": "1.20.2",
+  "image": "E:\\temp\\work\\sbrobot\\code\\sr3_d435_ag95_cap_compare\\data\\comparisons\\20261124_135825_511370\\color.png",
+  "shape": [
+    480,
+    640,
+    3
+  ],
+  "benchmark": {
+    "gpu": {
+      "providers": [
+        "CUDAExecutionProvider",
+        "CPUExecutionProvider"
+      ],
+      "median_predict_ms": 14.152800000374555,
+      "mean_inference_ms": 10.129830000369111,
+      "detections": 1,
+      "confidences": [
+        0.6904669404029846
+      ]
+    },
+    "cpu": {
+      "providers": [
+        "CPUExecutionProvider"
+      ],
+      "median_predict_ms": 70.3268500019476,
+      "mean_inference_ms": 65.88700500033156,
+      "detections": 1,
+      "confidences": [
+        0.6904665231704712
+      ]
+    }
+  },
+  "prediction_speedup": 4.969112119162738
+}
