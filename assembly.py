@@ -407,7 +407,13 @@ def force_guided_middle_insert(
         world_from_base = pose_rpy_to_matrix(base_in_world)
         last_motion_sample = {"time": None, "world_z": None}
         down_target = robot.offset_pose_world_z(placement_pose, -search_distance_m)
-        down_monitor = {"contact": False, "error": None, "last_print": 0.0}
+        down_monitor = {
+            "contact": False,
+            "error": None,
+            "last_print": 0.0,
+            "trigger_signed_delta_n": None,
+            "trigger_force_n": None,
+        }
         # 基线在渐增与采样完成后才绑定；绑定前不判定接触，避免读取未初始化的基线。
         baseline = None
 
@@ -420,9 +426,11 @@ def force_guided_middle_insert(
                 now = time.monotonic()
                 if measured >= config.ASSEMBLY_CONTACT_FORCE_N:
                     down_monitor["contact"] = True
+                    down_monitor["trigger_signed_delta_n"] = float(signed_delta)
+                    down_monitor["trigger_force_n"] = float(measured)
                     print(
                         f"连续下压检测到接触：Fz−基线={signed_delta:+.2f} N，"
-                        f"|ΔFz|={measured:.2f} N；停止下压。",
+                        f"|ΔFz|={measured:.2f} N；请求停止下压。",
                         flush=True,
                     )
                     robot.robot.stop({})
@@ -467,7 +475,7 @@ def force_guided_middle_insert(
         baseline = float(np.mean(baseline_samples))
         baseline_range = float(max(baseline_samples) - min(baseline_samples))
         print(
-            f"力控监测已启用，世界系 Z 期望力=0 N；"
+            f"力控监测已启用，世界系 -Z 期望下压力={downward_force_n:.1f} N；"
             f"下压轨迹启动前世界系 Fz 基线={baseline:+.2f} N，"
             f"采样范围=[{min(baseline_samples):+.2f}, {max(baseline_samples):+.2f}] N，"
             f"极差={baseline_range:.2f} N，"
@@ -517,12 +525,43 @@ def force_guided_middle_insert(
         if down_monitor["error"] is not None:
             raise down_monitor["error"]
         actual_pose = robot.get_pose_rpy()
+        # Capture the force after MoveL has stopped. This is diagnostic only and
+        # must never gate the existing J6 search path.
+        post_stop_force = None
+        try:
+            post_stop_fz = _read_world_force_z(robot, fc)
+            post_stop_delta = post_stop_fz - baseline
+            post_stop_force = {
+                "fz_n": float(post_stop_fz),
+                "delta_fz_n": float(post_stop_delta),
+                "abs_delta_fz_n": float(abs(post_stop_delta)),
+            }
+            plan["insert_force_after_descent_stop"] = post_stop_force
+            print(
+                f"下压 MoveL 停止后力值：期望 -Z={downward_force_n:.1f} N，"
+                f"世界系 Fz={post_stop_fz:+.2f} N，"
+                f"相对基线={post_stop_delta:+.2f} N，"
+                f"|ΔFz|={abs(post_stop_delta):.2f} N。",
+                flush=True,
+            )
+        except Exception as exc:
+            print(f"下压停止后力值读取失败（仅诊断，继续原 J6 流程）：{exc}", flush=True)
         base_in_world = robot.validate_base_frame()
         world_from_base = pose_rpy_to_matrix(base_in_world)
         place_world = world_from_base @ np.r_[placement_pose[:3], 1.0]
         actual_world = world_from_base @ np.r_[actual_pose[:3], 1.0]
         distance = float(place_world[2] - actual_world[2])
         contact = bool(down_monitor["contact"])
+        plan["insert_force_diagnostics"] = {
+            "desired_downward_force_n": downward_force_n,
+            "contact_threshold_n": float(config.ASSEMBLY_CONTACT_FORCE_N),
+            "max_wrench_n": float(config.ASSEMBLY_MAX_WRENCH_N),
+            "baseline_fz_n": float(baseline),
+            "baseline_range_n": float(baseline_range),
+            "contact_trigger_signed_delta_fz_n": down_monitor["trigger_signed_delta_n"],
+            "contact_trigger_abs_delta_fz_n": down_monitor["trigger_force_n"],
+            "post_stop": post_stop_force,
+        }
         if not contact:
             if search_distance_mm == config.ASSEMBLY_NO_CONTACT_INSERT_DISTANCE_MM:
                 validate_no_contact_depth(distance * 1000.0)
@@ -608,6 +647,19 @@ def force_guided_middle_insert(
         target_joints = list(start_joints)
         target_joints[5] = j6_target
         initial_signed_delta, initial_force_delta = read_force_delta()
+        plan["insert_force_before_j6"] = {
+            "fz_n": float(baseline + initial_signed_delta),
+            "delta_fz_n": float(initial_signed_delta),
+            "abs_delta_fz_n": float(initial_force_delta),
+        }
+        print(
+            f"J6 启动前力值（仅记录，不改变原启动逻辑）："
+            f"期望 -Z={downward_force_n:.1f} N，"
+            f"基线={baseline:+.2f} N，"
+            f"Fz−基线={initial_signed_delta:+.2f} N，"
+            f"|ΔFz|={initial_force_delta:.2f} N。",
+            flush=True,
+        )
         monitor = {
             "low_since": None,
             "released": False,
