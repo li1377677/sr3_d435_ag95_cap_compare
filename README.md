@@ -1,4 +1,4 @@
-# SR3 D435 AG95 小盖子垂直抓取对比
+# SR3 D435 AG95 装配项目
 
 相机当前配置：RGB BGR8 与原始深度 Z16 均为 848×480、60 FPS；对齐深度同样为 848×480。所有相机入口统一使用 config.py，启动打印实际流模式。60 FPS 是相机流配置，YOLO 推理和显示不保证达到 60 FPS。彩色、原始深度和对齐深度内参分别从当前 SDK profile 获取，旧标定图片、640×480 内参记录及手眼矩阵不会被自动覆盖。更改模式后先做一次 compare_cap_grasp 点位对比，确认结果再自动抓取。
 
@@ -64,37 +64,3 @@ PowerShell 启动命令：
 
 依赖已经安装，requirements-lock.txt 记录实测版本，setup.cmd 优先使用锁定版本重建。data/environment_report.json 记录实际导入路径与设备检查结果。
 
-
-GRASP_TOOL_Z_ROTATION_DEG controls rotation around the gripper local tool Z axis (the vertical approach axis). Set it to 180 to flip the jaw opening direction while preserving the downward approach. Automatic grasp and compare use the same setting. Run auto_grasp.py --preview to inspect the planned pose before a physical trial.
-
-
-Horizontal XY grasp correction is set by GRASP_HORIZONTAL_X_COMPENSATION_MM and GRASP_HORIZONTAL_Y_COMPENSATION_MM in config.py. X is the gripper opening direction; Y is the horizontal direction perpendicular to X. Positive and negative values move along the corresponding axis. The existing GRASP_VERTICAL_COMPENSATION_MM remains the world vertical adjustment (positive means deeper). These corrections affect grasp targets only, not taught placement poses.
-
-
-Approach and lift heights are independently configurable in config.py: AUTO_GRASP_APPROACH_M and AUTO_GRASP_LIFT_M for picking, AUTO_PLACE_APPROACH_M and AUTO_PLACE_LIFT_M for placing. Values are meters measured vertically above the grasp or taught place point. The defaults are 0.060 m (60 mm) each; the automatic program prints all four values at startup.
-
-
-
-
-Three-part nested assembly is a separate entrypoint: run .\run.cmd assembly.py. At startup it moves to saved observation joints in data/auto_start_pose.json and opens the gripper. For the middle-on-lower step only, it moves an extra `ASSEMBLY_RGB_FINE_VIEW_LIFT_MM` (default 100 mm) above pre-place before capturing RGB-D, increasing the camera working distance. It finds the lower part by YOLO, locates the small round head center in RGB, and obtains depth near both the head center and whole-part center. The local head depth is preferred; if it has too few valid pixels, the whole-part center depth is used because the head and body centers share XY. The detector-region depth is a final fallback. If no valid depth is available, the program stops above the support instead of assuming the head lies on the support plane. Fine localization first uses `ASSEMBLY_RGB_FINE_DETECTION_CONFIDENCE` (default 0.10), then retries at `ASSEMBLY_RGB_FINE_FALLBACK_CONFIDENCE` (default 0.005) if no candidate has a valid part contour. A fallback detection must pass both head and body silhouette checks before its depth is used. The computed XY correction is applied directly without a distance cap. The diagnostic image marks the YOLO box center, whole-part center, and head center with its depth source. After localization, the arm returns to the corrected pre-place pose. For the middle-on-lower step, force feedback is initialized there with zero desired force. One continuous downward MoveL covers the pre-place-to-place travel plus the configured free-insertion search distance; measured world-Z force is monitored throughout. When the additional measured reaction relative to the pre-motion baseline reaches `ASSEMBLY_CONTACT_FORCE_N`, it stops the downstroke and rotates only J6. A confirmed force drop into the low-force band after J6 rotation marks the insertion successful and allows the program to release the middle piece and proceed to the upper piece. Reaching the configured extra downstroke without contact remains unverified and stops while holding the piece. Configure force, fine-localization and motion values in config.py.
-
-When both class-filtered RGB-D thresholds miss, fine localization makes one final RGB candidate pass across all model classes at ASSEMBLY_RGB_FINE_CROSS_CLASS_CONFIDENCE (default 0.001). A candidate is accepted only if both the small head and full-part white RGB contours pass shape checks. This handles class-score swaps such as the lower piece being scored as “upper” while still checking the part's RGB shape before using its aligned depth.
-
-If all YOLO candidate boxes fail the contour checks, fine localization projects the previously detected support point into the current RGB image, searches a configurable square ROI around that prior, and segments the white part directly from RGB. The fallback is restricted to that predicted area and still requires both RGB silhouette checks. Set ASSEMBLY_RGB_FINE_SEARCH_RADIUS_PX in config.py to adjust the ROI radius.
-
-Set ASSEMBLY_RGB_FINE_LOCALIZATION to 1 to enable pre-place RGB-D fine localization or 0 to skip it. With 0, the program uses the coarse vision point and configured assembly offsets.
-
-Assembly grasps reuse GRASP_TOOL_Z_ROTATION_DEG and the tuned GRASP_HORIZONTAL_X_COMPENSATION_MM, GRASP_HORIZONTAL_Y_COMPENSATION_MM, and GRASP_VERTICAL_COMPENSATION_MM values. The drop placement surface itself is detected visually; ASSEMBLY_RELEASE_CLEARANCE_M controls the gap above it.
-
-If the middle piece has already been inserted into the lower piece and the prior assembly process stopped before releasing it, continue from the current insertion pose with `..\.venv\Scripts\python.exe assembly.py --resume-after-middle` from this project folder, or `..\run.cmd assembly --resume-after-middle` from the project folder. Resume mode opens the gripper at the insertion pose, lifts vertically, returns to the observation pose, and runs only the upper-on-middle step. Use this only while the robot remains at the just-completed middle insertion pose.
-
-Assembly placement centering is independent from grasp correction: tune ASSEMBLY_HORIZONTAL_X_OFFSET_MM and ASSEMBLY_HORIZONTAL_Y_OFFSET_MM in config.py (mm). X follows the jaw opening direction; Y is horizontal and perpendicular. Positive/negative moves along each axis. Start with small changes such as 1-2 mm and adjust based on observed concentric error. These offsets affect placement only; the already-tuned grasp corrections remain unchanged.
-
-RGB-D fine-localization trim is independently adjustable with ASSEMBLY_RGB_FINE_X_COMPENSATION_MM and ASSEMBLY_RGB_FINE_Y_COMPENSATION_MM. It is added to the measured RGB-D correction only for the middle-on-lower alignment. The axes match the existing assembly offsets: X follows jaw opening, Y is perpendicular in the horizontal plane. Positive/negative values move the commanded center along those axes. The run log reports the visual correction, fine trim, and resulting total separately. Current assembly offsets and fine-localization trims are 0.0/0.0 mm. Grasp XY compensation is also 0.0/0.0 mm, and grasp Z compensation is -5.0 mm.
-
-
-Standalone force-guided insertion test: run .\run.cmd force_cycle. It does not use the camera, vision model, or gripper. First use Robot Assist Quick Adjustment to make the tool point vertically down, then start the program; current pose is A. It preflights the configured downward travel, then repeatedly calls the same `force_guided_middle_insert()` routine as the assembly workflow: a continuous downstroke with the configured desired downward force, reaction threshold, continuous J6-only rotation, force-drop detection, and return to A. If no contact occurs by the configured free-insertion depth it skips J6 rotation and returns to A. The loop stops with Ctrl+C. Tune the shared ASSEMBLY_* parameters in config.py. This is an experimental physical-motion test; it has not been run here.
-
-`ar_world_z_example.py` is the vendor example copied and adapted to the current xMate SR3 SDK. It now takes the current pose as A (no vendor AR fixed coordinates), uses a 20 N pause threshold, and accepts `--stroke-mm` (default 30). Run it with the project interpreter from this folder; it specifically exercises the vendor-style fcStop/fcInit resume path. Do not use it with another robot model or an unconfigured tool/load.
-
-After each fcStop, the force controller is initialized again with fcInit and its impedance/limits are reapplied before the next cycle.
