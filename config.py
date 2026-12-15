@@ -173,7 +173,7 @@ ASSEMBLY_FORCE_BASELINE_INTERVAL_S = 0.05
 ASSEMBLY_FORCE_BASELINE_WARN_RANGE_N = 1.0
 ASSEMBLY_INSERT_SPEED_MM_S = 10.0
 # 接触后只增量改变 J6；力差突降达到阈值或进入持续低力区后停止。
-ASSEMBLY_J6_SPEED_PERCENT = 15.0
+ASSEMBLY_J6_SPEED_PERCENT = 20.0
 # J6 搜索角度（度）：-1 表示转到控制器 J6 软限位前的余量位置；正数表示指定角度。
 ASSEMBLY_J6_ROTATION_DEG = -1
 # J6 转到控制器软限位时预留的角度，避免目标点压在线上被控制器拒绝。

@@ -264,12 +264,21 @@ def _assert_robot_ready(robot, stage):
 
 
 def update_force_release_detector(state, measured_force_delta, now):
-    """Stop after a confirmed drop from the rotation-stage peak or sustained low force."""
+    """Detect release only after rotation has first established real contact load."""
     measured = float(measured_force_delta)
     peak = max(float(state.get("peak_force", state.get("last_force", measured))), measured)
     force_drop = peak - measured
     state["peak_force"] = peak
     state["last_force"] = measured
+    armed_before = bool(state.get("release_armed", False))
+    release_armed = armed_before or peak >= config.ASSEMBLY_CONTACT_FORCE_N
+    state["release_armed"] = release_armed
+    if not release_armed:
+        # A low force at J6 start is not evidence of slot entry: there may have
+        # been no sustained contact load to release in the first place.
+        state["drop_confirm_count"] = 0
+        state["low_since"] = None
+        return False, False, peak
     if force_drop >= config.ASSEMBLY_FORCE_DROP_DELTA_N:
         state["drop_confirm_count"] = state.get("drop_confirm_count", 0) + 1
     else:
@@ -647,7 +656,8 @@ def force_guided_middle_insert(
             f"目标={rotation_target_label}，"
             f"速度={config.ASSEMBLY_J6_SPEED_PERCENT:.1f}%；"
             f"旋转阶段峰值与当前力差达到 {config.ASSEMBLY_FORCE_DROP_DELTA_N:.1f} N，"
-            "连续 2 次采样确认后停止。"
+            f"连续 2 次采样确认后停止；低力兜底仅在旋转力差先达到 "
+            f"{config.ASSEMBLY_CONTACT_FORCE_N:.1f} N 后启用。"
         )
         _assert_robot_ready(robot, "启动 J6 对槽旋转")
         target_joints = list(start_joints)
@@ -672,6 +682,7 @@ def force_guided_middle_insert(
             "error": None,
             "last_force": initial_force_delta,
             "peak_force": initial_force_delta,
+            "release_armed": initial_force_delta >= config.ASSEMBLY_CONTACT_FORCE_N,
             "drop_confirm_count": 0,
             "last_print": 0.0,
             "last_sample_at": None,
@@ -697,7 +708,14 @@ def force_guided_middle_insert(
                 monitor["max_force_read_s"] = max(
                     monitor["max_force_read_s"], now - read_started,
                 )
+                was_armed = monitor["release_armed"]
                 released, sudden_drop, previous = update_force_release_detector(monitor, measured, now)
+                if not was_armed and monitor["release_armed"]:
+                    print(
+                        f"J6 旋转力差已达到 {config.ASSEMBLY_CONTACT_FORCE_N:.1f} N；"
+                        "现在开始启用力突降/持续低力释放判据。",
+                        flush=True,
+                    )
                 if sudden_drop:
                     print(
                         f"检测到确认力下降：旋转峰值 {previous:.2f} N -> 当前 {measured:.2f} N，"

@@ -390,10 +390,15 @@ class CycleTests(unittest.TestCase):
                 validate_assembly_config()
 
     def test_force_release_uses_sustained_low_force_even_without_single_sample_drop(self):
-        state = {"last_force": 2.6, "low_since": None}
+        state = {
+            "last_force": 10.0,
+            "peak_force": 10.0,
+            "release_armed": True,
+            "low_since": None,
+        }
         with patch.object(config, "ASSEMBLY_RELEASE_FORCE_N", 2.5), \
              patch.object(config, "ASSEMBLY_RELEASE_HOLD_S", 0.3), \
-             patch.object(config, "ASSEMBLY_FORCE_DROP_DELTA_N", 2.0):
+             patch.object(config, "ASSEMBLY_FORCE_DROP_DELTA_N", 20.0):
             released, sudden, _ = update_force_release_detector(state, 2.4, 1.0)
             self.assertFalse(released)
             self.assertFalse(sudden)
@@ -402,6 +407,19 @@ class CycleTests(unittest.TestCase):
             self.assertFalse(sudden)
             released, sudden, _ = update_force_release_detector(state, 1.9, 1.31)
             self.assertTrue(released)
+
+    def test_low_force_at_rotation_start_does_not_fake_release_before_contact_load(self):
+        state = {"last_force": 2.17, "peak_force": 2.17, "low_since": None}
+        with patch.object(config, "ASSEMBLY_CONTACT_FORCE_N", 8.0), \
+             patch.object(config, "ASSEMBLY_RELEASE_FORCE_N", 2.5), \
+             patch.object(config, "ASSEMBLY_RELEASE_HOLD_S", 0.3), \
+             patch.object(config, "ASSEMBLY_FORCE_DROP_DELTA_N", 20.0):
+            for now in (0.0, 0.1, 0.2, 0.31, 0.5):
+                released, sudden, peak = update_force_release_detector(state, 2.17, now)
+                self.assertFalse(released)
+                self.assertFalse(sudden)
+                self.assertEqual(peak, 2.17)
+                self.assertFalse(state["release_armed"])
 
     def test_no_contact_success_requires_configured_depth_past_visual_place(self):
         with patch.object(config, "ASSEMBLY_NO_CONTACT_INSERT_DISTANCE_MM", 15.0):
