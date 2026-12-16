@@ -25,15 +25,21 @@ RT_OFFSET_HOLD_S = 0.5
 RT_FINAL_HOLD_S = 1.0
 RT_TEST_DURATION_S = RT_INITIAL_HOLD_S + 2 * RT_MOVE_SEGMENT_S + RT_OFFSET_HOLD_S + RT_FINAL_HOLD_S
 RT_MOVE_OFFSET_MM = 2.0
+RT_MOVE_AXIS = "x"  # 实验用：目标偏移/验收方向，基座 x/y/z 之一
+RT_AXIS_FLAT_INDEX = {"x": 3, "y": 7, "z": 11}  # 行优先 4x4 平移分量在 16 元素中的下标
+RT_AXIS_XYZ_INDEX = {"x": 0, "y": 1, "z": 2}
+RT_MOVE_POSITION_TOLERANCE_MM = 0.5
 RT_MAX_ACTUAL_DISPLACEMENT_MM = 5.0
 RT_TEST_LOG_INTERVAL_S = 0.25
-RT_CARTESIAN_STIFFNESS = (500.0, 500.0, 500.0, 100.0, 100.0, 100.0)
+# 3000 N/m × 2 mm 目标偏移 = 6 N 弹簧驱动力；500 N/m 时只有 1 N，实测位移 0.002 mm 未动。
+RT_CARTESIAN_STIFFNESS = (3000.0, 3000.0, 3000.0, 100.0, 100.0, 100.0)
 RT_DESIRED_WRENCH = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
 RT_FILTER_HZ = 20.0
 # SDK 实时控制说明建议用 1 ms 接收状态，避免实时异常状态被后续帧覆盖。
 RT_STATE_PERIOD_MS = 1
 RT_NETWORK_TOLERANCE_PERCENT = 60  # 珞石 SDK 文档建议 Windows 使用 60% 以上。
 RT_STATE_STALE_TIMEOUT_S = 0.25
+RT_STATE_MAX_DRAIN_PER_POLL = 200
 RT_FINISH_TIMEOUT_S = 2.0
 RT_MATRIX_ROW_TOLERANCE = 1e-8
 RT_MATRIX_ROTATION_TOLERANCE = 1e-6
@@ -145,7 +151,7 @@ def target_pose_for_elapsed(initial_pose, elapsed_s: float) -> np.ndarray:
     if pose.size != 16 or not np.isfinite(pose).all():
         raise ValueError("起始 TCP 位姿必须是16个有限数值")
     target = pose.copy()
-    target[3] += RT_MOVE_OFFSET_MM / 1000.0 * motion_fraction(elapsed_s)
+    target[RT_AXIS_FLAT_INDEX[RT_MOVE_AXIS]] += RT_MOVE_OFFSET_MM / 1000.0 * motion_fraction(elapsed_s)
     target_delta_mm = float(np.linalg.norm((target.reshape(4, 4)[:3, 3] - pose.reshape(4, 4)[:3, 3]) * 1000.0))
     if not np.isfinite(target_delta_mm) or target_delta_mm > RT_MOVE_OFFSET_MM + 1e-9:
         raise RuntimeError(f"回调目标位移 {target_delta_mm:.6f} mm 超出目标上限 {RT_MOVE_OFFSET_MM:.3f} mm")
@@ -230,16 +236,32 @@ def _wait_power_state(raw, sdk, expected, timeout_s: float = 5.0) -> None:
     raise RuntimeError(f"{timeout_s:.1f}s 内未到达期望上下电状态 {expected}，当前={last_state}")
 
 
-def run_hardware_rt_test() -> int:
-    """经双重人工确认后执行原有2mm RT阻抗往返测试。"""
+def drain_state_queue(raw, max_frames: int = RT_STATE_MAX_DRAIN_PER_POLL) -> tuple[int, bool]:
+    """最多读取指定帧数，避免1ms持续状态流让清理循环卡住。"""
+    drained = 0
+    while drained < max_frames:
+        if not raw.updateRobotState(timedelta(0)):
+            return drained, False
+        drained += 1
+    return drained, True
+
+
+def run_hardware_rt_test(rt_mode: str = "impedance") -> int:
+    """经双重人工确认后执行 2 mm RT 往返测试；rt_mode=impedance|position。"""
+    if rt_mode not in ("impedance", "position"):
+        raise ValueError(f"rt_mode 只能是 impedance 或 position：{rt_mode!r}")
     validate_impedance_parameters()
+    rt_mode_label = (
+        "笛卡尔阻抗 cartesianImpedance" if rt_mode == "impedance"
+        else "笛卡尔位置 cartesianPosition（对照实验）"
+    )
     print("=" * 76)
-    print("assembly2：SR3 实时笛卡尔阻抗 2 mm 往返实机测试")
+    print(f"assembly2：SR3 实时 2 mm 往返实机测试（模式={rt_mode_label}）")
     print("不执行下压、XY搜索、J6旋转、夹爪动作或自动装配。")
     print("确认控制器安全限位、碰撞保护及急停可用；传感器校准时工具须静止且无接触。")
     print("5 mm 软件监视不能替代控制器安全功能。")
     print(
-        f"沿基座 X 方向目标位移=+{RT_MOVE_OFFSET_MM:.1f} mm，"
+        f"沿基座 {RT_MOVE_AXIS.upper()} 方向目标位移=+{RT_MOVE_OFFSET_MM:.1f} mm，"
         f"实际位移软件边界={RT_MAX_ACTUAL_DISPLACEMENT_MM:.1f} mm。"
     )
     print(
@@ -248,8 +270,9 @@ def run_hardware_rt_test() -> int:
         f"终点保持 {RT_FINAL_HOLD_S:.1f}s；总计 {RT_TEST_DURATION_S:.1f}s。"
     )
     print("实机模式会切换操作/运动模式并上电。先核对当前 RobotAssist TCP 与完整工具负载。")
-    if input("确认空旷、无接触、急停可用、TCP和负载已核对后，输入 RT 2MM：").strip() != "RT 2MM":
-        print("未确认；没有连接机器人或改变状态。")
+    answer = input("确认以上条件后按回车开始；输入 q 取消：").strip().lower()
+    if answer == "q":
+        print("已取消；没有连接机器人或改变状态。")
         return 2
 
     sdk = _load_sdk()
@@ -337,11 +360,21 @@ def run_hardware_rt_test() -> int:
         print("阶段 7/8：设置力控坐标系、刚度、负载、期望力和滤波……", flush=True)
         # 该矩阵由 SDK toolsetCalcPos 依据当前 Toolset 计算，并已严格验证。
         # 所有设置成功之前绝不调用 startMove/startLoop。
-        configure_rt_impedance(rt, sdk, force_frame_matrix, load)
-        print(
-            "RT 力控坐标系已设置：FrameType.tool；输入矩阵来自 toolsetCalcPos(toolset)[1]。",
-            flush=True,
-        )
+        if rt_mode == "impedance":
+            configure_rt_impedance(rt, sdk, force_frame_matrix, load)
+            print(
+                "RT 力控坐标系已设置：FrameType.tool；输入矩阵来自 toolsetCalcPos(toolset)[1]。",
+                flush=True,
+            )
+        else:
+            # cartesianPosition 只用负载做重力补偿；不设置力控坐标系/刚度/期望力/滤波。
+            ec = {}
+            rt.setLoad(load, ec)
+            _check(ec, "设置实时控制负载")
+            print(
+                "RT 位置模式：跳过力控坐标系、刚度、期望力与滤波设置，仅设置负载。",
+                flush=True,
+            )
         fields = [sdk.RtSupportedFields.tcpPose_m, sdk.RtSupportedFields.jointPos_m]
         print(
             f"阶段 8/8：启动实时状态接收；周期={RT_STATE_PERIOD_MS} ms，字段={fields}……",
@@ -361,13 +394,10 @@ def run_hardware_rt_test() -> int:
                 f"原始错误：{type(exc).__name__}: {exc}"
             ) from exc
         print("实时状态首帧已收到；清理首帧之前积压的状态数据……", flush=True)
-        # 有界清理状态队列，避免持续1ms状态流使清空循环无法结束。
-        drained = 0
-        while drained < 200 and raw.updateRobotState(timedelta(0)):
-            drained += 1
-        if drained >= 200:
-            raise RuntimeError("起始状态队列在读取200帧后仍未排空；停止，避免使用不确定的起始位姿。")
-        print(f"状态队列已清理（排出{drained}帧），读取起始 TCP 和关节状态……", flush=True)
+        # 状态流持续到达时队列可能始终非空。排出上限后读取最后一帧，不能把持续流误判为故障。
+        drained, drain_limit_reached = drain_state_queue(raw)
+        suffix = "，达到每轮读取上限，采用当前最新已读状态" if drain_limit_reached else ""
+        print(f"状态队列读取完成（排出{drained}帧{suffix}），读取起始 TCP 和关节状态……", flush=True)
         initial_pose = np.asarray(_pose_matrix(reader), dtype=float)
         if initial_pose.shape != (16,):
             raise RuntimeError(f"起始TCP矩阵长度错误：{initial_pose.shape}")
@@ -378,15 +408,33 @@ def run_hardware_rt_test() -> int:
 
         started_at = time.monotonic()
         callback_calls = 0
+        callback_last_at_rel: float | None = None
+        callback_gap_sum_s = 0.0
+        callback_max_gap_s = 0.0
+        commanded_peak_x_delta_mm = 0.0
+        last_commanded_x_delta_mm = 0.0
         callback_failures: list[BaseException] = []
         trajectory_finished = threading.Event()
         last_valid_pose = initial_pose.copy()
         def callback():
-            nonlocal callback_calls
+            nonlocal callback_calls, commanded_peak_x_delta_mm, last_commanded_x_delta_mm
+            nonlocal callback_last_at_rel, callback_gap_sum_s, callback_max_gap_s
             try:
+                now_cb = time.monotonic()
                 callback_calls += 1
-                elapsed = time.monotonic() - started_at
+                if callback_last_at_rel is not None:
+                    gap = now_cb - callback_last_at_rel
+                    callback_gap_sum_s += gap
+                    if gap > callback_max_gap_s:
+                        callback_max_gap_s = gap
+                callback_last_at_rel = now_cb
+                elapsed = now_cb - started_at
                 target_pose = target_pose_for_elapsed(initial_pose, elapsed)
+                last_commanded_x_delta_mm = float(
+                    (target_pose[RT_AXIS_FLAT_INDEX[RT_MOVE_AXIS]]
+                     - initial_pose[RT_AXIS_FLAT_INDEX[RT_MOVE_AXIS]]) * 1000.0
+                )
+                commanded_peak_x_delta_mm = max(commanded_peak_x_delta_mm, last_commanded_x_delta_mm)
                 command = sdk.CartesianPosition()
                 command.pos = target_pose.tolist()
                 last_valid_pose[:] = target_pose
@@ -404,22 +452,26 @@ def run_hardware_rt_test() -> int:
 
         rt.setControlLoopCar(callback, 0, False)
         move_start_attempted = True
-        rt.startMove(sdk.RtControllerMode.cartesianImpedance)
+        rt_mode_enum = (
+            sdk.RtControllerMode.cartesianImpedance if rt_mode == "impedance"
+            else sdk.RtControllerMode.cartesianPosition
+        )
+        rt.startMove(rt_mode_enum)
         loop_start_attempted = True
         rt.startLoop(False)
-        print("实时笛卡尔阻抗循环已启动；下方状态由 SDK 实时状态队列读取。", flush=True)
+        print(f"实时循环已启动（{rt_mode_label}）；下方状态由 SDK 实时状态队列读取。", flush=True)
 
         next_log = started_at
         max_actual_displacement_mm = 0.0
+        actual_peak_x_delta_mm = 0.0
         last_state_received_at = time.monotonic()
         finish_observed_at = None
         while True:
             now = time.monotonic()
             try:
-                received_bytes = raw.updateRobotState(timedelta(0))
-                while received_bytes:
+                drained, _ = drain_state_queue(raw)
+                if drained:
                     last_state_received_at = time.monotonic()
-                    received_bytes = raw.updateRobotState(timedelta(0))
             except Exception as exc:
                 raise RuntimeError(f"实时状态流异常，停止测试：{type(exc).__name__}: {exc}") from exc
             if time.monotonic() - last_state_received_at > RT_STATE_STALE_TIMEOUT_S:
@@ -434,6 +486,10 @@ def run_hardware_rt_test() -> int:
             actual_delta_mm = (current_pose[:3, 3] - initial_matrix[:3, 3]) * 1000.0
             actual_displacement_mm = check_actual_displacement(actual_delta_mm)
             max_actual_displacement_mm = max(max_actual_displacement_mm, actual_displacement_mm)
+            actual_peak_x_delta_mm = max(
+                actual_peak_x_delta_mm,
+                float(actual_delta_mm[RT_AXIS_XYZ_INDEX[RT_MOVE_AXIS]]),
+            )
             if now >= next_log:
                 _print_state(reader, fc, now - started_at, initial_matrix)
                 next_log = now + RT_TEST_LOG_INTERVAL_S
@@ -448,12 +504,38 @@ def run_hardware_rt_test() -> int:
 
         final_delta_mm = (current_pose[:3, 3] - initial_matrix[:3, 3]) * 1000.0
         final_error_mm = float(np.linalg.norm(final_delta_mm))
-        if final_error_mm > 0.5:
-            raise RuntimeError(f"轨迹完成后末端未回到起点容差内：偏差={final_error_mm:.3f} mm（容差0.5 mm）。")
+        callback_avg_gap_ms = (
+            callback_gap_sum_s / (callback_calls - 1) * 1000.0 if callback_calls > 1 else float("nan")
+        )
+        print(
+            f"轨迹验收数据（基座 {RT_MOVE_AXIS.upper()} 轴）：回调命令最大偏移={commanded_peak_x_delta_mm:.3f} mm，"
+            f"实测最大偏移={actual_peak_x_delta_mm:.3f} mm，"
+            f"最终XYZ偏差={final_error_mm:.3f} mm；"
+            f"回调次数={callback_calls}，平均间隔={callback_avg_gap_ms:.3f} ms，"
+            f"最大间隔={callback_max_gap_s*1000:.3f} ms。",
+            flush=True,
+        )
+        if commanded_peak_x_delta_mm < RT_MOVE_OFFSET_MM - 1e-6:
+            raise RuntimeError(
+                f"回调没有生成完整的 {RT_MOVE_OFFSET_MM:.1f} mm {RT_MOVE_AXIS.upper()} 目标，"
+                f"命令峰值={commanded_peak_x_delta_mm:.3f} mm。"
+            )
+        if actual_peak_x_delta_mm < RT_MOVE_OFFSET_MM - RT_MOVE_POSITION_TOLERANCE_MM:
+            raise RuntimeError(
+                f"实测{RT_MOVE_AXIS.upper()}位移不足：目标={RT_MOVE_OFFSET_MM:.1f} mm，"
+                f"最小验收={RT_MOVE_OFFSET_MM - RT_MOVE_POSITION_TOLERANCE_MM:.1f} mm，"
+                f"实测峰值={actual_peak_x_delta_mm:.3f} mm。"
+            )
+        if final_error_mm > RT_MOVE_POSITION_TOLERANCE_MM:
+            raise RuntimeError(
+                f"轨迹完成后末端未回到起点容差内：偏差={final_error_mm:.3f} mm"
+                f"（容差{RT_MOVE_POSITION_TOLERANCE_MM:.1f} mm）。"
+            )
 
         print(
-            f"阶段结束：回调调用计数={callback_calls}，实际最大偏移="
-            f"{max_actual_displacement_mm:.3f} mm，结束位姿偏差={final_error_mm:.3f} mm。",
+            f"阶段结束：实际最大偏移={max_actual_displacement_mm:.3f} mm，"
+            f"命令最后X偏移={last_commanded_x_delta_mm:.3f} mm，"
+            f"结束位姿偏差={final_error_mm:.3f} mm。",
             flush=True,
         )
         return 0
@@ -464,6 +546,16 @@ def run_hardware_rt_test() -> int:
         print(f"实时阻抗检查失败：{type(exc).__name__}: {exc}", flush=True)
         return 1
     finally:
+        print(
+            "清理状态："
+            f"运动已请求启动={move_start_attempted}，"
+            f"循环已请求启动={loop_start_attempted}，"
+            f"状态接收已请求启动={state_receiver_attempted}，"
+            f"已请求上电={power_enable_attempted}，"
+            f"已请求自动模式={automatic_mode_attempted}，"
+            f"已请求切换运动模式={motion_mode_attempted}。",
+            flush=True,
+        )
         # SDK 0.7.0 要求用 stopMove 停止机器人运动，用 stopLoop 停止调度任务。
         if rt is not None and move_start_attempted:
             try:
@@ -490,6 +582,7 @@ def run_hardware_rt_test() -> int:
                     raw.setPowerState(False, ec)
                     _check(ec, "RT 测试后下电")
                     _wait_power_state(raw, sdk, sdk.PowerState.off)
+                    print("已确认机器人下电。", flush=True)
                 except Exception as exc:
                     print(f"RT 清理下电失败：{exc}", flush=True)
             if automatic_mode_attempted:
@@ -497,6 +590,7 @@ def run_hardware_rt_test() -> int:
                     ec = {}
                     raw.setOperateMode(sdk.OperateMode.manual, ec)
                     _check(ec, "RT 测试后切回手动模式")
+                    print("已切回手动操作模式。", flush=True)
                 except Exception as exc:
                     print(f"RT 清理切回手动模式失败：{exc}", flush=True)
             if motion_mode_attempted:
@@ -504,6 +598,7 @@ def run_hardware_rt_test() -> int:
                     ec = {}
                     raw.setMotionControlMode(sdk.MotionControlMode.Idle, ec)
                     _check(ec, "RT 测试后切回空闲运动模式")
+                    print("已切回 Idle 运动控制模式。", flush=True)
                 except Exception as exc:
                     print(f"RT 清理切回空闲模式失败：{exc}", flush=True)
             try:
@@ -707,8 +802,9 @@ def run_offline_checks() -> int:
         fraction = motion_fraction(elapsed)
         if abs(fraction - expected) > 1e-12:
             raise AssertionError(f"轨迹比例错误：t={elapsed}, got={fraction}, expected={expected}")
-        pose = target_pose_for_elapsed(start, elapsed).reshape(4, 4)
-        dx_mm = (pose[0, 3] - identity[0, 3]) * 1000.0
+        pose_flat = target_pose_for_elapsed(start, elapsed)
+        dx_mm = (pose_flat[RT_AXIS_FLAT_INDEX[RT_MOVE_AXIS]]
+                 - identity.reshape(-1)[RT_AXIS_FLAT_INDEX[RT_MOVE_AXIS]]) * 1000.0
         if abs(dx_mm - RT_MOVE_OFFSET_MM * expected) > 1e-9:
             raise AssertionError(f"轨迹目标位移错误：t={elapsed}, dx={dx_mm} mm")
         checks += 1
@@ -723,6 +819,20 @@ def run_offline_checks() -> int:
         checks += 1
     else:
         raise AssertionError("超过5mm的实际位移未触发保护")
+
+    class _ContinuousStateStream:
+        def __init__(self):
+            self.reads = 0
+
+        def updateRobotState(self, _timeout):
+            self.reads += 1
+            return 1
+
+    continuous_stream = _ContinuousStateStream()
+    drained, limit_reached = drain_state_queue(continuous_stream, max_frames=7)
+    if drained != 7 or not limit_reached or continuous_stream.reads != 7:
+        raise AssertionError("持续状态流没有按帧数上限退出")
+    checks += 1
 
     # 配置失败必须在参数准备阶段报错；准备函数不包含 startMove/startLoop。
     class _FakeRt:
@@ -761,16 +871,30 @@ def run_offline_checks() -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mode", choices=("diagnose", "offline", "hardware"), default="diagnose",
-                        help="运行模式：diagnose只读连接；offline离线检查；hardware需人工输入确认后执行实机运动。")
+    parser.add_argument("--mode", choices=("diagnose", "offline", "hardware"), default="hardware",
+                        help="默认运行RT实机往返测试并等待回车确认；可选diagnose只读或offline离线检查。")
+    parser.add_argument("--rt-mode", choices=("impedance", "position"), default="impedance",
+                        help="实机 RT 控制模式：impedance=cartesianImpedance（默认），position=cartesianPosition（对照）。")
+    parser.add_argument("--offset-mm", type=float, default=None,
+                        help="覆盖目标偏移（mm，0..5）。默认 2。用于测试更大弹簧力。")
+    parser.add_argument("--axis", choices=("x", "y", "z"), default="x",
+                        help="目标偏移/验收方向（基座系，默认 x）。用 z 可区分摩擦与下方受阻。")
+    parser.add_argument("--desired-fx", type=float, default=None,
+                        help="覆盖笛卡尔期望力 X 分量（N，-60..60）。默认 0。用于测试阻抗期望力通道。")
     parser.add_argument("--dry-run", action="store_true", help="兼容旧入口：等同离线检查。")
     args = parser.parse_args()
+    global RT_MOVE_OFFSET_MM, RT_DESIRED_WRENCH, RT_MOVE_AXIS
+    if args.offset_mm is not None:
+        RT_MOVE_OFFSET_MM = float(args.offset_mm)
+    if args.desired_fx is not None:
+        RT_DESIRED_WRENCH = (float(args.desired_fx), 0.0, 0.0, 0.0, 0.0, 0.0)
+    RT_MOVE_AXIS = args.axis
     if args.dry_run:
         return run_offline_checks()
     if args.mode == "offline":
         return run_offline_checks()
     if args.mode == "hardware":
-        return run_hardware_rt_test()
+        return run_hardware_rt_test(rt_mode=args.rt_mode)
     return run_toolset_diagnostics()
 
 

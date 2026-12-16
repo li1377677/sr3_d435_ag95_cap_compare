@@ -78,7 +78,7 @@ VERIFY_ROTATION_TOLERANCE_DEG = 8.0
 # ==================== 运动速度（重启程序后生效）====================
 # 平时只改这一项：0.5 半速，1.0 当前速度，1.5 加快，2.0 两倍指令速度。
 # 统一缩放机械臂各段速度；不改变抓取补偿、运动距离和夹爪力度。
-MOTION_SPEED_SCALE = 1.0
+MOTION_SPEED_SCALE = 4.0
 if not 0.0 < MOTION_SPEED_SCALE < float("inf"):
     raise ValueError("MOTION_SPEED_SCALE 必须为大于 0 的有限数值")
 
@@ -183,7 +183,7 @@ ASSEMBLY_ROTATION_DIRECTION = 1
 # 1.0 表示位置寄存器增加 10/1000。
 ASSEMBLY_PRE_ROTATION_GRIPPER_OPEN_PERCENT = 1.0
 # 装配放置同心微调，单位 mm；坐标方向与夹爪开口 X / 水平垂直方向 Y 一致。
-ASSEMBLY_HORIZONTAL_X_OFFSET_MM = 0.0
+ASSEMBLY_HORIZONTAL_X_OFFSET_MM = -5.0
 ASSEMBLY_HORIZONTAL_Y_OFFSET_MM = 0.0
 # RGB-D 精定位结果上的人工微调，单位 mm，独立于上面的固定装配偏移。
 # X 沿夹爪开口方向，Y 沿水平面内垂直于开口的方向；正负值沿对应轴移动。
