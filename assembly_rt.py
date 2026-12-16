@@ -351,7 +351,142 @@ class _RtSession:
                 flush=True,
             )
 
-    def stop(self) -> None:
+    def _robot_state_summary(self) -> str:
+        parts = []
+        for label, call in (
+            ("power", self.raw.powerState),
+            ("operate", self.raw.operateMode),
+            ("operation", self.raw.operationState),
+        ):
+            ec: dict = {}
+            try:
+                value = call(ec)
+                text = str(value) if ec.get("ec", 0) == 0 else f"ec={ec}"
+            except Exception as exc:
+                text = f"异常 {type(exc).__name__}: {exc}"
+            parts.append(f"{label}={text}")
+        return "，".join(parts)
+
+    def _restore_nrt_after_rt(self) -> bool:
+        """退出 RT 后切回 NRT 并恢复上电；成功返回 True。
+
+        实测时序（SR3 3.2.2 / SDK 0.7.0）：
+        - stopMove/stopLoop/stopReceiveRobotState 之后 RCI 仍在收尾，约 1.5 s 内
+          operationState 仍为 rtControlling、power 仍为 on；
+        - 立刻切 NrtCommandMode 会让 power 短暂 on 后自动掉到 off；
+          同一时刻立即 setPowerState(True) 也会被随后的收尾再次切回 off；
+        - 等待约 1.5 s 后再切 NrtCommandMode、等 power=off 且 idle，再等 0.2 s
+          上电，并连续 1 s 确认保持 on，才可稳定继续 NRT 运动。
+        """
+        raw = self.raw
+        sdk = self.sdk
+
+        # 1) 等控制器完成 RT/RCI 收尾
+        time.sleep(1.5)
+
+        # 2) 切回 NRT 模式，等电源自然落到 off 且 operationState=idle
+        try:
+            ec = {}
+            raw.setMotionControlMode(sdk.MotionControlMode.NrtCommandMode, ec)
+            _check(ec, "RT 结束后切回 NRT 模式")
+        except Exception as exc:
+            print(f"RT 结束后切回 NRT 失败：{exc}", flush=True)
+        deadline = time.monotonic() + 3.0
+        last_power = None
+        last_operation = None
+        while time.monotonic() < deadline:
+            ec = {}
+            try:
+                last_power = raw.powerState(ec)
+            except Exception:
+                last_power = None
+            ec = {}
+            try:
+                last_operation = raw.operationState(ec)
+            except Exception:
+                last_operation = None
+            if last_power == sdk.PowerState.off and last_operation == sdk.OperationState.idle:
+                break
+            time.sleep(0.05)
+        else:
+            print(
+                f"提示：切回 NRT 后 3 s 未同时到达 power=off/idle"
+                f"（power={last_power}, operation={last_operation}）。",
+                flush=True,
+            )
+
+        # 3) 确保 automatic（手动模式可能不允许上电）
+        try:
+            ec = {}
+            mode = raw.operateMode(ec)
+            if ec.get("ec", 0) == 0 and mode != sdk.OperateMode.automatic:
+                ec = {}
+                raw.setOperateMode(sdk.OperateMode.automatic, ec)
+                _check(ec, "RT 结束后恢复自动模式")
+                print("RT 结束后已恢复 automatic 操作模式。", flush=True)
+        except Exception as exc:
+            print(f"RT 结束后恢复自动模式失败：{exc}", flush=True)
+
+        time.sleep(0.2)
+
+        # 4) 上电；每次必须连续 1 s 保持 on 才算成功
+        powered = False
+        for attempt in range(1, 4):
+            ec = {}
+            try:
+                raw.setPowerState(True, ec)
+                print(f"重新上电尝试 {attempt}/3：setPowerState(True) ec={ec}", flush=True)
+            except Exception as exc:
+                print(f"重新上电尝试 {attempt}/3 异常：{exc}", flush=True)
+            stayed_on = False
+            stable_until = time.monotonic() + 1.0
+            while time.monotonic() < stable_until:
+                ec = {}
+                try:
+                    stayed_on = (
+                        ec.get("ec", 0) == 0 and raw.powerState(ec) == sdk.PowerState.on
+                    )
+                except Exception:
+                    stayed_on = False
+                time.sleep(0.02)
+            if stayed_on:
+                powered = True
+                break
+            print(f"第 {attempt} 次上电未保持 on；状态：{self._robot_state_summary()}", flush=True)
+            if attempt == 1:
+                try:
+                    ec = {}
+                    raw.clearServoAlarm(ec)
+                    print(f"尝试 clearServoAlarm() 返回 ec={ec}", flush=True)
+                except Exception as exc:
+                    print(f"clearServoAlarm() 异常：{exc}", flush=True)
+            time.sleep(0.5)
+
+        if powered:
+            print("已切回 NRT 运动模式并恢复上电（power=on 持续 1 s 稳定）。", flush=True)
+            try:
+                ec = {}
+                raw.adjustSpeedOnline(1.0, ec)
+                self.robot._apply_acceleration()
+            except Exception:
+                pass
+            time.sleep(0.25)
+            try:
+                ec = {}
+                if raw.powerState(ec) != sdk.PowerState.on:
+                    print(f"提示：恢复速度/加速度后控制器又变为 {raw.powerState({})}。", flush=True)
+                    return False
+            except Exception:
+                pass
+            return True
+        print(f"RT 结束后重新上电失败：3 次尝试后仍未稳定上电；状态：{self._robot_state_summary()}", flush=True)
+        try:
+            print(f"控制器最新错误日志：{self.robot._latest_controller_errors()}", flush=True)
+        except Exception:
+            pass
+        return False
+
+    def stop(self) -> bool:
         # 先请求回调标记 finished，让控制器侧平滑结束当前循环，再 stopMove/stopLoop。
         if self.rt is not None and self._motion_started and self._loop_started:
             self._finish_requested = True
@@ -376,37 +511,8 @@ class _RtSession:
             except Exception as exc:
                 print(f"停止 RT 状态接收失败：{exc}", flush=True)
         if self._rt_entered and self.robot.robot is not None:
-            try:
-                ec: dict = {}
-                self.raw.setMotionControlMode(self.sdk.MotionControlMode.NrtCommandMode, ec)
-                _check(ec, "RT 结束后切回 NRT 模式")
-            except Exception as exc:
-                print(f"RT 结束后切回 NRT 失败：{exc}", flush=True)
-            # 实测关闭 RCI/退出 RT 后控制器会处于下电状态；切回 NRT 后必须重新上电，
-            # 否则下一条普通 MoveL 会报 -17「该操作不允许在当前上下电状态下执行」。
-            try:
-                ec = {}
-                mode = self.raw.operateMode(ec)
-                if ec.get("ec", 0) == 0 and mode != self.sdk.OperateMode.automatic:
-                    ec = {}
-                    self.raw.setOperateMode(self.sdk.OperateMode.automatic, ec)
-                    _check(ec, "RT 结束后恢复自动模式")
-            except Exception as exc:
-                print(f"RT 结束后恢复自动模式失败：{exc}", flush=True)
-            try:
-                ec = {}
-                self.raw.setPowerState(True, ec)
-                _check(ec, "RT 结束后重新上电")
-                self.robot._wait_power_on(timeout_s=5.0)
-                print("已切回 NRT 运动模式并恢复上电。", flush=True)
-            except Exception as exc:
-                print(f"RT 结束后重新上电失败：{exc}", flush=True)
-            try:
-                ec = {}
-                self.raw.adjustSpeedOnline(1.0, ec)
-                self.robot._apply_acceleration()
-            except Exception:
-                pass
+            return self._restore_nrt_after_rt()
+        return True
 
 
 def _j6_positive_rz_sign(robot, joints: list[float]) -> int:
@@ -811,7 +917,12 @@ def rt_force_guided_middle_insert(
         return
     finally:
         config.ASSEMBLY_FORCE_DROP_DELTA_N = previous_drop_delta_n
-        session.stop()
+        restore_ok = session.stop()
+        if not restore_ok and sys.exc_info()[0] is None:
+            raise RuntimeError(
+                "RT 插入已完成，但退出 RT 后无法恢复控制器上电（3 次 setPowerState(True) 后仍非 on）；"
+                "已停止后续运动并保持夹持，避免下一条 NRT 指令报 -17。"
+            )
 
 
 def _print_plan() -> None:
