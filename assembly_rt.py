@@ -12,7 +12,7 @@
   1 ms 回调（位姿线性插值）→ ``startMove(cartesianImpedance)`` →
   ``startLoop(False)``。
 - 入口位姿是 ``assembly.py`` 已移动到的 ``plan["pre_place"]``（位于 place 点上方
-  60 mm）。下压时按 100 Hz 导纳外环积分 Z 目标：先下行 60 mm 到 place 点，再继续
+  60 mm）。下压时按 50 Hz 导纳外环积分 Z 目标：先下行 60 mm 到 place 点，再继续
   向下最多 ``ASSEMBLY_NO_CONTACT_INSERT_DISTANCE_MM``（30 mm）；接触判据为
   ``Fz − 基线 ≥ ASSEMBLY_CONTACT_FORCE_N``（当前配置 8 N）。
 - 接触后：沿用 assembly.py 的 AG95 微松夹爪（+1% 行程、掉落检查）。
@@ -39,7 +39,6 @@ import numpy as np
 
 import assembly
 import config
-from force_io import read_cartesian_wrench
 from geometry import pose_rpy_to_matrix, sr3_rpy_to_rotation
 from sr3_robot import _check
 
@@ -54,10 +53,15 @@ RT_STATE_MAX_DRAIN_PER_POLL = 200
 # X 向姿态更大）。30 N 期望力远大于死区，外环可把实测力拉到目标。
 RT_CARTESIAN_STIFFNESS = (3000.0, 3000.0, 3000.0, 100.0, 100.0, 100.0)
 RT_DESIRED_WRENCH = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
-RT_CMD_INTERP_S = 0.020   # 覆盖 100 Hz 主循环周期 + Windows 唤醒抖动，避免阶梯运动
+# 回调端 1 kHz 一阶平滑：主循环按 50 Hz 发布目标，回调每 1 ms 向目标逼近
+# （时间常数 12 ms）。相比固定 20 ms 线性插值，即使主循环周期抖动或短暂停顿，
+# 指令速度也连续，不会出现“停-走”台阶（官方要求速度连续可微）。
+RT_CMD_SMOOTH_TAU_S = 0.012
 
 # ==================== 导纳外环参数 ====================
-RT_LOOP_SLEEP_S = 0.010             # 100 Hz 主循环，降低与 1 ms 回调的 GIL 竞争
+# 官方文档：上位机反馈链路约 6 ms、回调单周期应 ≤1 ms；主循环 50 Hz 足够，
+# 同时把 getEndTorque 等 native 调用（持 GIL）减半，降低 1 ms 回调被阻塞的概率。
+RT_LOOP_SLEEP_S = 0.020             # 50 Hz 主循环
 RT_FORCE_TARGET_N = config.ASSEMBLY_DOWNWARD_FORCE_N      # 30
 RT_DESCENT_SPEED_MM_S = config.ASSEMBLY_INSERT_SPEED_MM_S  # 10
 RT_FORCE_VEL_GAIN_MM_S_PER_N = 0.5  # 每 N 压力误差产生的 Z 目标速度
@@ -67,8 +71,8 @@ RT_FORCE_ABORT_HIGH_N = 55.0
 RT_FORCE_ABORT_NEGATIVE_N = -12.0
 RT_Z_TARGET_LEAD_MM = 20.0          # 接触后目标允许超过名义 search 行程的前导量
 RT_Z_TARGET_BACK_MM = 3.0
-RT_FORCE_FILTER_ALPHA = 0.35        # 实测力 EMA 系数（100 Hz 下约 4~5 Hz 截止）
-RT_FORCE_DEADBAND_N = 0.3
+RT_FORCE_FILTER_ALPHA = 0.35        # 实测力 EMA 系数（50 Hz 下约 3 Hz 截止）
+RT_FORCE_DEADBAND_N = 0.8           # 抑制实测力噪声（约 ±1 N）导致外环目标来回抖动
 RT_DESCENT_RAMP_S = 0.2             # 下压起始速度斜坡，避免阶跃冲击
 RT_ROTATION_RAMP_S = 0.2            # 找槽起始角速度斜坡
 # 找槽时收到力突降后的保护：暂停向下推进，避免外环把“掉入槽”的力降重新顶回 30 N 而漏检
@@ -114,6 +118,12 @@ def _clamp(value: float, low: float, high: float) -> float:
     return max(low, min(high, value))
 
 
+def _smoothstep(u: float) -> float:
+    """S 形斜坡 0..1，使速度斜坡的加速度连续（官方要求轨迹平滑）。"""
+    s = _clamp(u, 0.0, 1.0)
+    return s * s * (3.0 - 2.0 * s)
+
+
 def _set_windows_timer_resolution(enable: bool) -> bool:
     """Windows 下把定时器分辨率设为 1 ms，避免 time.sleep 被量化到 15.6 ms。"""
     if sys.platform != "win32":
@@ -138,11 +148,19 @@ class _RtSession:
         self.sdk = robot.sdk
         self.raw = robot.robot
         self.fc = self.raw.forceControl()
+        # 复用向量对象，避免每轮读力时重复创建 4 个 PyTypeVectorDouble
+        self._jt_vec = self.sdk.PyTypeVectorDouble()
+        self._et_vec = self.sdk.PyTypeVectorDouble()
+        self._ct_vec = self.sdk.PyTypeVectorDouble()
+        self._cf_vec = self.sdk.PyTypeVectorDouble()
         self.rt = None
         self.active = False
         self._calls = 0
         self._cb_error: BaseException | None = None
-        self._cmd = (tuple([0.0] * 16), tuple([0.0] * 16), 0.0)
+        self.stop_loop_error: str | None = None
+        self._old_switch_interval: float | None = None
+        self._target = tuple([0.0] * 16)
+        self._disp: list[float] = [0.0] * 16
         self._state_receiver = False
         self._motion_started = False
         self._loop_started = False
@@ -196,8 +214,30 @@ class _RtSession:
             self._state_vector(self.sdk.RtSupportedFields.tcpPose_m, 16), dtype=float
         ).reshape(4, 4)
 
+    def read_pose_abc(self) -> np.ndarray:
+        """重力补偿前的 TCP 位姿（x,y,z,rx,ry,rz），用作 RT 起始下发点。"""
+        values = self._state_vector(self.sdk.RtSupportedFields.tcpPoseAbc_m, 6)
+        return pose_rpy_to_matrix(values)
+
     def read_joints(self) -> list[float]:
         return self._state_vector(self.sdk.RtSupportedFields.jointPos_m, 6)
+
+    def read_world_force(self) -> tuple[float, list[float]]:
+        """读取世界系六维力（复用向量对象），返回 (Fz, [Fx,Fy,Fz])。"""
+        ec: dict = {}
+        self.fc.getEndTorque(
+            self.sdk.FrameType.world,
+            self._jt_vec, self._et_vec, self._ct_vec, self._cf_vec,
+            ec,
+        )
+        if ec.get("ec", 0) != 0:
+            raise RuntimeError(
+                f"读取世界系末端力失败：错误码={ec.get('ec')}，信息={ec.get('message', '')}"
+            )
+        values = [float(v) for v in self._cf_vec.content()]
+        if len(values) != 3 or not all(math.isfinite(v) for v in values):
+            raise RuntimeError(f"世界系末端力数据异常：{values!r}")
+        return values[2], values
 
     def drain(self, max_frames: int = RT_STATE_MAX_DRAIN_PER_POLL) -> int:
         drained = 0
@@ -207,18 +247,19 @@ class _RtSession:
             drained += 1
         return drained
 
-    # ---------- 命令双缓冲 ----------
+    def drain_startup(self, max_s: float = 0.3) -> int:
+        """启动时彻底排空积压的实时状态帧，拿到最新起始位姿。"""
+        deadline = time.monotonic() + max_s
+        count = 0
+        while time.monotonic() < deadline and count < 5000:
+            if not self.raw.updateRobotState(timedelta(0)):
+                break
+            count += 1
+        return count
+
+    # ---------- 目标发布（回调端每 1 ms 平滑跟随） ----------
     def publish(self, pose16: list[float]) -> None:
-        now = time.monotonic()
-        a, b, t0 = self._cmd
-        s = (now - t0) / RT_CMD_INTERP_S if RT_CMD_INTERP_S > 0 else 1.0
-        if s >= 1.0:
-            cur = b
-        elif s <= 0.0:
-            cur = a
-        else:
-            cur = tuple(a[i] + (b[i] - a[i]) * s for i in range(16))
-        self._cmd = (cur, tuple(float(v) for v in pose16), now)
+        self._target = tuple(float(v) for v in pose16)
 
     def _callback(self):
         try:
@@ -236,24 +277,29 @@ class _RtSession:
                         self._cb_over_2ms += 1
                     if gap > 0.005:
                         self._cb_over_5ms += 1
+            gap_s = 0.0 if previous is None else _clamp(now - previous, 0.0, 0.05)
             self._cb_prev = now
-            a, b, t0 = self._cmd
-            s = (now - t0) / RT_CMD_INTERP_S if RT_CMD_INTERP_S > 0 else 1.0
-            if s >= 1.0:
-                pose = b
-            elif s <= 0.0:
-                pose = a
+            if RT_CMD_SMOOTH_TAU_S > 0 and gap_s > 0:
+                alpha = 1.0 - math.exp(-gap_s / RT_CMD_SMOOTH_TAU_S)
             else:
-                pose = tuple(a[i] + (b[i] - a[i]) * s for i in range(16))
+                alpha = 1.0
+            target = self._target
+            disp = self._disp
+            if alpha >= 1.0:
+                for i in range(16):
+                    disp[i] = target[i]
+            else:
+                for i in range(16):
+                    disp[i] += alpha * (target[i] - disp[i])
             command = self.sdk.CartesianPosition()
-            command.pos = list(pose)
+            command.pos = list(disp)
             if self._finish_requested:
                 command.setFinished()
             return command
         except Exception as exc:  # 不让 Python 异常穿过 SDK 的原生回调边界
             self._cb_error = exc
             command = self.sdk.CartesianPosition()
-            command.pos = list(self._cmd[1])
+            command.pos = list(self._target)
             try:
                 command.setFinished()
             except Exception:
@@ -263,6 +309,17 @@ class _RtSession:
     # ---------- 进入 / 退出 ----------
     def start(self) -> None:
         self._timer_raised = _set_windows_timer_resolution(True)
+        # 降低 GIL 切换间隔（默认 5 ms），让 1 ms 实时回调更快抢到 GIL，
+        # 减少主循环 SDK/NumPy 运行期造成的回调 >2/5 ms 停顿时长。
+        self._old_switch_interval = sys.getswitchinterval()
+        sys.setswitchinterval(0.001)
+        # 按 SDK 手册“如何正确设置起始位置”：切换 RT 前先读取 NRT 实际姿势，
+        # 稍后与 RT 状态首帧对照，避免起始点不一致造成 startMove 抖动/立即停止。
+        nrt_pose = None
+        try:
+            nrt_pose = pose_rpy_to_matrix(self.robot.get_pose_rpy())
+        except Exception as exc:
+            print(f"提示：读取 NRT posture() 失败（不影响启动）：{exc}", flush=True)
         ec: dict = {}
         self.raw.setRtNetworkTolerance(RT_NETWORK_TOLERANCE_PERCENT, ec)
         _check(ec, "设置 RT 网络容差")
@@ -310,14 +367,68 @@ class _RtSession:
             except Exception as exc:
                 print(f"RT 设置限幅滤波异常（继续运行）：{exc}", flush=True)
 
-        fields = [self.sdk.RtSupportedFields.tcpPose_m, self.sdk.RtSupportedFields.jointPos_m]
+        fields = [
+            self.sdk.RtSupportedFields.tcpPose_m,
+            self.sdk.RtSupportedFields.tcpPoseAbc_m,
+            self.sdk.RtSupportedFields.jointPos_m,
+        ]
         self._state_receiver = True
         self.raw.startReceiveRobotState(timedelta(milliseconds=RT_STATE_PERIOD_MS), fields)
-        self.drain()
-        self.initial = self.read_pose()
+        drained = self.drain_startup()
+        self.initial_measured = self.read_pose()
         self.initial_joints = self.read_joints()
-        self._cmd = (tuple(self.initial.reshape(-1).tolist()),
-                     tuple(self.initial.reshape(-1).tolist()), time.monotonic())
+        # 官方《报错及异常现象处理》“开始运动时轻微下坠”：重力补偿打开后，
+        # 若下发 tcpPose_m（补偿后位姿）作为初始点会出现点头/下坠，应改用
+        # 重力补偿前的 tcpPoseAbc_m 作为指令起始位姿。
+        try:
+            abc_pose = self.read_pose_abc()
+        except Exception as exc:
+            print(f"提示：读取 tcpPoseAbc_m 失败，退回 tcpPose_m 作为起始点：{exc}", flush=True)
+            abc_pose = None
+        if abc_pose is not None:
+            abc_delta_mm = float(
+                np.linalg.norm(abc_pose[:3, 3] - self.initial_measured[:3, 3]) * 1000.0
+            )
+            cos_abc = (
+                float(np.trace(abc_pose[:3, :3].T @ self.initial_measured[:3, :3])) - 1.0
+            ) / 2.0
+            abc_delta_deg = math.degrees(math.acos(_clamp(cos_abc, -1.0, 1.0)))
+            print(
+                f"RT 起始姿态对照：tcpPoseAbc_m 与 tcpPose_m 差 "
+                f"{abc_delta_mm:.3f} mm / {abc_delta_deg:.3f}°（重力补偿偏置量）。",
+                flush=True,
+            )
+            if abc_delta_mm > 5.0 or abc_delta_deg > 5.0:
+                print(
+                    "警告：tcpPoseAbc_m 与 tcpPose_m 差异过大，疑似字段含义不符；"
+                    "本条退回使用 tcpPose_m 作为起始点。",
+                    flush=True,
+                )
+                abc_pose = None
+        self.initial = abc_pose if abc_pose is not None else self.initial_measured
+        if nrt_pose is not None:
+            def _pose_diff(a: np.ndarray, b: np.ndarray) -> tuple[float, float]:
+                pos_mm = float(np.linalg.norm(a[:3, 3] - b[:3, 3]) * 1000.0)
+                cos_v = (float(np.trace(a[:3, :3].T @ b[:3, :3])) - 1.0) / 2.0
+                return pos_mm, math.degrees(math.acos(_clamp(cos_v, -1.0, 1.0)))
+
+            cmd_diff_mm, cmd_diff_deg = _pose_diff(self.initial, nrt_pose)
+            m_diff_mm, m_diff_deg = _pose_diff(self.initial_measured, nrt_pose)
+            print(
+                f"RT 起始状态：排空 {drained} 帧；下发起始点与 posture() 差 "
+                f"{cmd_diff_mm:.3f} mm / {cmd_diff_deg:.3f}°；"
+                f"tcpPose_m 与 posture() 差 {m_diff_mm:.3f} mm / {m_diff_deg:.3f}°。",
+                flush=True,
+            )
+            if cmd_diff_mm > 2.0 or cmd_diff_deg > 0.5:
+                print(
+                    "警告：RT 起始下发点与 NRT posture() 差偏大，起始点可能不一致；"
+                    "若出现启动抖动/立即停止请检查重力补偿与起始位姿。",
+                    flush=True,
+                )
+        initial_flat = tuple(float(v) for v in self.initial.reshape(-1).tolist())
+        self._target = initial_flat
+        self._disp = list(initial_flat)
         self._cb_prev = None
         self.rt.setControlLoopCar(self._callback, 0, False)
         self._motion_started = True
@@ -500,7 +611,15 @@ class _RtSession:
             try:
                 self.rt.stopLoop()
             except Exception as exc:
+                # 按 SDK 文档：startLoop(false) 非阻塞模式下，运动期错误会在 stopLoop 抛出
+                self.stop_loop_error = f"{type(exc).__name__}: {exc}"
                 print(f"RT stopLoop 失败：{exc}", flush=True)
+        if self._old_switch_interval is not None:
+            try:
+                sys.setswitchinterval(self._old_switch_interval)
+            except Exception:
+                pass
+            self._old_switch_interval = None
         self._print_callback_stats()
         if self._timer_raised:
             _set_windows_timer_resolution(False)
@@ -568,8 +687,6 @@ def rt_force_guided_middle_insert(
         raise ValueError("下压搜索行程必须是大于 0 的有限毫米值。")
 
     plan["insert_desired_downward_force_n"] = target_force
-    raw = robot.robot
-    fc = raw.forceControl()
     world_from_base = pose_rpy_to_matrix(robot.validate_base_frame())
     place_pose = np.asarray(plan.get("place", robot.get_pose_rpy()), dtype=float).reshape(6)
     place_world = world_from_base[:3, :3] @ place_pose[:3] + world_from_base[:3, 3]
@@ -590,6 +707,7 @@ def rt_force_guided_middle_insert(
         print(
             f"RT 已启动：刚度={list(RT_CARTESIAN_STIFFNESS)}，"
             f"滤波={RT_FILTER_HZ:.0f} Hz/限幅={RT_FILTER_LIMIT_HZ:.0f} Hz，"
+            f"回调平滑={RT_CMD_SMOOTH_TAU_S * 1000:.0f} ms/主循环={1.0 / RT_LOOP_SLEEP_S:.0f} Hz，"
             f"目标压力={target_force:.1f} N，搜索行程={search_mm:.1f} mm，"
             f"找槽角速度={RT_J6_SEARCH_SPEED_DEG_S:.1f}°/s"
             f"（J6配置 {float(config.ASSEMBLY_J6_SPEED_PERCENT):.0f}% × 额定 {RT_J6_RATED_SPEED_DEG_S:.0f}°/s），"
@@ -599,7 +717,8 @@ def rt_force_guided_middle_insert(
         baseline_samples = []
         for _ in range(max(1, int(config.ASSEMBLY_FORCE_BASELINE_SAMPLES))):
             checkpoint()
-            baseline_samples.append(float(read_cartesian_wrench(robot, fc)["force_n"][2]))
+            fz_sample, _ = session.read_world_force()
+            baseline_samples.append(float(fz_sample))
             time.sleep(float(config.ASSEMBLY_FORCE_BASELINE_INTERVAL_S))
         baseline_fz = float(np.mean(baseline_samples))
         baseline_range = float(max(baseline_samples) - min(baseline_samples))
@@ -625,7 +744,8 @@ def rt_force_guided_middle_insert(
             world = world_from_base[:3, :3] @ pose4[:3, 3] + world_from_base[:3, 3]
             return (place_world_z - float(world[2])) * 1000.0
 
-        initial_depth_mm = depth_mm(init)
+        # 行程预算按实测位姿（tcpPose_m）计算，与后续接触深度测量口径一致。
+        initial_depth_mm = depth_mm(session.initial_measured)
         descent_budget_mm = search_mm - initial_depth_mm  # 入口 → place 点下方 search_mm 的总下行量
         if not np.isfinite(descent_budget_mm) or descent_budget_mm <= 0:
             raise RuntimeError(
@@ -677,13 +797,18 @@ def rt_force_guided_middle_insert(
             if session._cb_error is not None:
                 raise RuntimeError(f"RT 回调异常：{session._cb_error!r}")
             if hasattr(session.rt, "hasMotionError") and session.rt.hasMotionError():
-                raise RuntimeError("SDK 报告 RT 控制器存在运动错误；停止插入。")
+                motion_detail = ""
+                try:
+                    motion_detail = f"；控制器日志={robot._latest_controller_errors()}"
+                except Exception:
+                    pass
+                raise RuntimeError("SDK 报告 RT 控制器存在运动错误；停止插入。" + motion_detail)
 
             pose4 = session.read_pose()
             wrench_started = time.monotonic()
-            wrench = read_cartesian_wrench(robot, fc)
+            fz_now, _ = session.read_world_force()
             session.note_loop(now, time.monotonic() - wrench_started)
-            delta = float(wrench["force_n"][2]) - baseline_fz   # 压紧时为正
+            delta = float(fz_now) - baseline_fz   # 压紧时为正
             if delta_filt is None:
                 delta_filt = delta
             else:
@@ -709,10 +834,10 @@ def rt_force_guided_middle_insert(
                 if float(monitor.get("peak_force", 0.0)) - abs(delta) >= guard_threshold:
                     drop_guard_until = max(drop_guard_until, now + RT_DROP_GUARD_S)
 
-            # ---- 100 Hz 导纳外环：由压力误差给出 Z 目标速度 ----
+            # ---- 50 Hz 导纳外环：由压力误差给出 Z 目标速度 ----
             if phase == "descend":
                 if RT_DESCENT_RAMP_S > 0:
-                    speed_limit = RT_DESCENT_SPEED_MM_S * _clamp(elapsed / RT_DESCENT_RAMP_S, 0.0, 1.0)
+                    speed_limit = RT_DESCENT_SPEED_MM_S * _smoothstep(elapsed / RT_DESCENT_RAMP_S)
                 else:
                     speed_limit = RT_DESCENT_SPEED_MM_S
             else:
@@ -768,7 +893,7 @@ def rt_force_guided_middle_insert(
                     print(
                         f"RT 下压 t={elapsed:5.1f}s | z_target={z_down_mm:5.1f} mm | "
                         f"实际深度={depth_now:+6.1f} mm | Fz−基线={delta:+.2f} N "
-                        f"(Fz={float(wrench['force_n'][2]):+.2f} N)。",
+                        f"(Fz={float(fz_now):+.2f} N)。",
                         flush=True,
                     )
 
@@ -832,7 +957,7 @@ def rt_force_guided_middle_insert(
             if phase == "rotate":
                 rotate_elapsed = max(0.0, time.monotonic() - rotate_started_at)
                 if RT_ROTATION_RAMP_S > 0:
-                    rate = RT_J6_SEARCH_SPEED_DEG_S * _clamp(rotate_elapsed / RT_ROTATION_RAMP_S, 0.0, 1.0)
+                    rate = RT_J6_SEARCH_SPEED_DEG_S * _smoothstep(rotate_elapsed / RT_ROTATION_RAMP_S)
                 else:
                     rate = RT_J6_SEARCH_SPEED_DEG_S
                 theta_deg += theta_dir * rate * dt
