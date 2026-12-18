@@ -1156,15 +1156,44 @@ def initialize_observation_pose(robot, gripper, start_joints):
 
 
 def initialize_resume_after_middle(robot, gripper, start_joints, checkpoint):
-    """Release a confirmed inserted middle part in place, retreat, then return to view."""
+    """Release a confirmed inserted middle part in place, retreat, then return to view.
+
+    `--resume-after-middle` 只假设“中→下已装好”，并不保证机械臂此刻停在插入位：
+      - 已在观察位（如刚跑完一轮或正常开机）：无需松爪/竖直抬升，直接进入“上→中”；
+      - 仍在插入位：按原流程松爪 → 世界 Z 竖直抬升 60 mm → 关节运动回观察位；
+      - 位于其它姿态且竖直抬升轨迹不可达/穿越奇异点：跳过该 MoveL，直接关节运动回观察位。
+    """
     checkpoint()
+    current_joints = np.asarray(robot.get_joints(), dtype=float).reshape(6)
+    observation_joints = np.asarray(start_joints, dtype=float).reshape(6)
+    joint_gap = float(np.max(np.abs(current_joints - observation_joints)))
+    if joint_gap <= float(config.JOINT_TOLERANCE_RAD):
+        print(
+            f"恢复模式：当前关节已在观察位附近（最大偏差 {joint_gap:.4f} rad ≤ "
+            f"{float(config.JOINT_TOLERANCE_RAD):.3f} rad），跳过原地松爪/竖直抬升。",
+            flush=True,
+        )
+        robot.status_text = "恢复中下装配：已在观察位，张开夹爪"
+        return gripper.open()
+
     robot.status_text = "恢复中下装配：原地松开已插入的中件"
     state = gripper.open()
     checkpoint()
     current_pose = robot.get_pose_rpy()
     retreat_pose = robot.offset_pose_world_z(current_pose, config.AUTO_PLACE_LIFT_M)
-    robot.status_text = "恢复中下装配：竖直抬升离开"
-    robot.move_linear(retreat_pose, config.AUTO_PLACE_LIFT_SPEED_MM_S)
+    can_retreat = True
+    try:
+        robot.check_linear_path(current_pose, robot.get_joints(), retreat_pose)
+    except Exception as exc:
+        can_retreat = False
+        print(
+            f"提示：当前位姿沿世界 Z 竖直抬升 {config.AUTO_PLACE_LIFT_M * 1000:.0f} mm "
+            f"不可用（{exc}）；跳过竖直抬升，直接关节运动回观察位。",
+            flush=True,
+        )
+    if can_retreat:
+        robot.status_text = "恢复中下装配：竖直抬升离开"
+        robot.move_linear(retreat_pose, config.AUTO_PLACE_LIFT_SPEED_MM_S)
     robot.status_text = "恢复中下装配：返回观察位"
     robot.move_joints(start_joints)
     return state
